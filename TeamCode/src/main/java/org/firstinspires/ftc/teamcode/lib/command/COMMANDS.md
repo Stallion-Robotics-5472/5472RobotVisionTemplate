@@ -211,6 +211,113 @@ it is iterating.
 
 ---
 
+## The lifecycle
+
+Every command, however it is built, runs through the same four stages. Knowing
+which stage your code belongs in is most of using this well.
+
+| Stage | When | Put this here |
+|---|---|---|
+| `initialize()` | once, when scheduled | set a setpoint, reset a controller, zero a counter |
+| `execute()` | every loop while it runs | the actual driving of the mechanism |
+| `isFinished()` | every loop, after `execute()` | the condition that means "done". Default `false` = runs until cancelled |
+| `end(boolean interrupted)` | once, however it stops | **stop the mechanism.** `interrupted` is true when something cancelled it |
+
+`end()` is the one people skip, and skipping it is how a cancelled command leaves
+a motor running. It is called whether the command finished on its own or was
+displaced by another command claiming its subsystem — so the stop belongs there,
+not at the bottom of `execute()`.
+
+---
+
+## Every command, and when to reach for it
+
+### Building one
+
+| | What it does | Reach for it when |
+|---|---|---|
+| `extends Command` | you write the four stages yourself | the behaviour has real state or logic |
+| `Commands.runOnce(action, subs…)` | runs once, finishes immediately | set a flag, stow a mechanism, zero a heading |
+| `Commands.run(action, subs…)` | runs every loop, never finishes | a default command, or something cancelled by a button release |
+| `Commands.startEnd(onStart, onEnd, subs…)` | action on start, another on end | hold-to-run: spin up on press, stop on release |
+| `FunctionalCommand(init, exec, end, isFinished, subs…)` | all four stages as lambdas | the logic is real but not worth a class |
+| `Commands.none()` | finishes immediately, does nothing | a placeholder branch in `either` |
+| `Commands.idle(subs…)` | holds a subsystem doing nothing | stop a default command from running, deliberately |
+
+### Waiting
+
+| | What it does | Note |
+|---|---|---|
+| `Commands.waitSeconds(s)` | finishes after `s` seconds | measured against `CommandClock`, so the offline sim can step it |
+| `Commands.waitUntil(cond)` | finishes when `cond` goes true | **requires no subsystem** — it will not stop another command grabbing the mechanism while you wait. Put it inside a sequence that does claim it |
+
+### Composing
+
+| | What it does | Ends when |
+|---|---|---|
+| `Commands.sequence(a, b, c)` | one after another | the last one ends |
+| `Commands.parallel(a, b)` | all at once | **all** have ended |
+| `Commands.race(a, b)` | all at once | the **first** one ends; the rest are cancelled |
+| `Commands.deadline(a, b, c)` | `b` and `c` run while `a` does | `a` ends; `b` and `c` are cancelled |
+| `Commands.either(a, b, cond)` | picks one | `cond` is read **once, when scheduled**, not continuously |
+| `RepeatCommand` / `.repeatedly()` | restarts when it finishes | never — cancel it |
+
+A group **claims the union of its children's subsystems for its whole duration**,
+so nothing can grab a mechanism halfway through your sequence. Two consequences
+the scheduler rejects outright rather than letting them misbehave: two commands in
+one `parallel` needing the same subsystem, and reusing one command *instance* in
+two groups.
+
+### Decorators
+
+The same compositions, written inline. These read better in a binding.
+
+| | Equivalent to |
+|---|---|
+| `cmd.withTimeout(2.0)` | `race(cmd, waitSeconds(2.0))` |
+| `cmd.until(() -> cond)` | ends early when `cond` goes true |
+| `cmd.onlyWhile(() -> cond)` | runs **while** `cond` holds; ends when it stops |
+| `cmd.andThen(next…)` | `sequence(cmd, next…)` |
+| `cmd.alongWith(others…)` | `parallel(cmd, others…)` |
+| `cmd.raceWith(others…)` | `race(cmd, others…)` |
+| `cmd.deadlineFor(others…)` | `deadline(cmd, others…)` |
+| `cmd.repeatedly()` | restart forever |
+| `cmd.finallyDo(action)` | runs `action` after `end()`, however it ended |
+| `cmd.onlyIf(() -> cond)` | skipped unless `cond` is true when scheduled |
+| `cmd.unless(() -> cond)` | the inverse of `onlyIf` |
+| `cmd.withName("…")` | names it in scheduler telemetry |
+| `cmd.withInterruptBehavior(CANCEL_INCOMING)` | refuses to be displaced, instead of yielding |
+
+### Bindings
+
+| | Fires |
+|---|---|
+| `whenPressed(cond, cmd)` | on the rising edge |
+| `whileHeld(cond, cmd)` | on the edge, cancels on release — the cancel calls `end(true)` |
+| `toggleWhenPressed(cond, cmd)` | press on, press off |
+| `trigger(cond).and(other)…` | any `BooleanSupplier`, not just buttons |
+
+### This robot's commands
+
+In [`../../commands/`](../../commands), built on all of the above.
+
+| | What it does |
+|---|---|
+| [`AimAndShootCommand`](../../commands/AimAndShootCommand.java) | Shoot on the move in TeleOp. Requires drive **and** shooter. The driver keeps translation; the aiming solution owns heading. Feeds only when in range, aimed, at speed and (where the target source needs it) the pose is trusted. `getStatus()` returns one line naming whichever of those is blocking. |
+| [`FollowPathAndShootCommand`](../../commands/FollowPathAndShootCommand.java) | The same thing in autonomous, with a path supplying translation instead of a driver. Owns its own `Follower` and finishes when the path does. |
+
+Both take a `TargetSource`, so either works with the goal table or with
+camera-relative aiming — see
+[`../../shooting/SHOOTING.md`](../../shooting/SHOOTING.md).
+
+There is deliberately **no plain `FollowPathCommand`**: the path autos in
+[`../../opmodes/`](../../opmodes) are `LinearOpMode`s driving a `Follower` in a
+`while (follower.isBusy())` loop, which is simpler to read when nothing else is
+happening at the same time. Add one if you want to sequence paths with
+`waitSeconds` between them, or run a path in parallel with a mechanism.
+
+---
+
 ## What is in here
 
 | File | What it is |
